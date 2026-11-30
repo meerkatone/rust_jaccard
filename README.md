@@ -274,5 +274,6 @@ The native macOS folder and save panels were visually checked in Personal
 Parquet filename. Both panels cancel cleanly.
 
 The analyzer refuses an output path that resolves to a discovered input binary
-or the reference binary (including symbolic-link aliases). Choose a separate
+or the reference binary (including symbolic-link aliases). The destination
+is resolved once per run before analysis starts. Choose a separate
 report filename so an analysis cannot replace its source binary with Parquet.

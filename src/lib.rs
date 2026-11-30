@@ -141,13 +141,12 @@ pub fn analyze_folder_pairwise_jaccard_with_limits(
 fn run_jaccard_analysis(reference_path: &str, folder_path: &str, output_path: &str) -> Result<()> {
     info!("Starting Jaccard similarity analysis");
 
-    reject_output_alias(output_path, Path::new(reference_path))?;
-
-    let binary_paths = discover_binary_paths(folder_path)?;
-    for entry in &binary_paths {
-        reject_output_alias(output_path, entry.path())?;
-    }
     let reference = Path::new(reference_path);
+    let binary_paths = discover_binary_paths(folder_path)?;
+    reject_output_aliases(
+        output_path,
+        std::iter::once(reference).chain(binary_paths.iter().map(|entry| entry.path())),
+    )?;
     let reference_name = reference
         .file_name()
         .unwrap_or_default()
@@ -193,13 +192,18 @@ fn run_jaccard_analysis(reference_path: &str, folder_path: &str, output_path: &s
 }
 
 /// Refuse to replace a binary with its own similarity report, including symlink aliases.
-fn reject_output_alias(output_path: &str, input: &Path) -> Result<()> {
+fn reject_output_aliases<'a>(
+    output_path: &str,
+    inputs: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
     if let Ok(output) = std::fs::canonicalize(output_path) {
-        if output == std::fs::canonicalize(input)? {
-            bail!(
-                "Output report would overwrite input binary: {}",
-                input.display()
-            );
+        for input in inputs {
+            if output == std::fs::canonicalize(input)? {
+                bail!(
+                    "Output report would overwrite input binary: {}",
+                    input.display()
+                );
+            }
         }
     }
     Ok(())
@@ -307,9 +311,7 @@ fn run_pairwise_jaccard_analysis(
     info!("Starting pairwise Jaccard similarity analysis");
 
     let binary_paths = discover_binary_paths(folder_path)?;
-    for entry in &binary_paths {
-        reject_output_alias(output_path, entry.path())?;
-    }
+    reject_output_aliases(output_path, binary_paths.iter().map(|entry| entry.path()))?;
 
     info!("Found {} binary files", binary_paths.len());
 
@@ -486,7 +488,7 @@ mod pairwise_limit_tests {
         let output = directory.path().join("report.parquet");
         std::fs::write(&input, b"binary").unwrap();
         std::os::unix::fs::symlink(&input, &output).unwrap();
-        assert!(super::reject_output_alias(output.to_str().unwrap(), &input).is_err());
+        assert!(super::reject_output_aliases(output.to_str().unwrap(), [input.as_path()]).is_err());
     }
 
     #[test]
