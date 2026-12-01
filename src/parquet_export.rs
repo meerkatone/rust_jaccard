@@ -1,13 +1,17 @@
 use crate::atomic_output::AtomicOutput;
 use crate::jaccard::JaccardSimilarity;
+use crate::BinaryFeatures;
 use anyhow::{Context, Result};
 use arrow::array::{Array, Float64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+const PARQUET_BATCH_ROWS: usize = 65_536;
 
 pub struct ParquetExporter {
     writer_properties: WriterProperties,
@@ -34,21 +38,68 @@ impl ParquetExporter {
 
     pub fn export_results(&self, results: &[ComparisonResult], output_path: &str) -> Result<()> {
         let schema = self.create_schema();
-        let record_batch = self.create_record_batch(results, &schema)?;
 
         let mut output = AtomicOutput::new(Path::new(output_path))
             .context("Failed to create temporary output")?;
 
         let mut writer = ArrowWriter::try_new(
-            &mut output.file,
-            schema,
+            output.file_mut(),
+            schema.clone(),
             Some(self.writer_properties.clone()),
         )
         .context("Failed to create Arrow writer")?;
 
-        writer
-            .write(&record_batch)
-            .context("Failed to write record batch")?;
+        if results.is_empty() {
+            let empty_batch = self.create_record_batch(&[], &schema)?;
+            writer
+                .write(&empty_batch)
+                .context("Failed to write record batch")?;
+        } else {
+            for chunk in results.chunks(PARQUET_BATCH_ROWS) {
+                let record_batch = self.create_record_batch(chunk, &schema)?;
+                writer
+                    .write(&record_batch)
+                    .context("Failed to write record batch")?;
+            }
+        }
+
+        writer.close().context("Failed to close writer")?;
+        output.commit().context("Failed to publish report")?;
+
+        Ok(())
+    }
+
+    pub(crate) fn export_pairwise_results(
+        &self,
+        binaries: &[BinaryFeatures],
+        pairs: &[(usize, usize, JaccardSimilarity)],
+        output_path: &str,
+    ) -> Result<()> {
+        let schema = self.create_schema();
+
+        let mut output = AtomicOutput::new(Path::new(output_path))
+            .context("Failed to create temporary output")?;
+
+        let mut writer = ArrowWriter::try_new(
+            output.file_mut(),
+            schema.clone(),
+            Some(self.writer_properties.clone()),
+        )
+        .context("Failed to create Arrow writer")?;
+
+        if pairs.is_empty() {
+            let empty_batch = self.create_record_batch(&[], &schema)?;
+            writer
+                .write(&empty_batch)
+                .context("Failed to write record batch")?;
+        } else {
+            for chunk in pairs.chunks(PARQUET_BATCH_ROWS) {
+                let record_batch = self.create_pairwise_record_batch(binaries, chunk, &schema)?;
+                writer
+                    .write(&record_batch)
+                    .context("Failed to write record batch")?;
+            }
+        }
 
         writer.close().context("Failed to close writer")?;
         output.commit().context("Failed to publish report")?;
@@ -72,18 +123,67 @@ impl ParquetExporter {
         Arc::new(Schema::new(fields))
     }
 
+    fn create_pairwise_record_batch(
+        &self,
+        binaries: &[BinaryFeatures],
+        pairs: &[(usize, usize, JaccardSimilarity)],
+        schema: &Arc<Schema>,
+    ) -> Result<RecordBatch> {
+        let len = pairs.len();
+        let mut binary1_names = Vec::with_capacity(len);
+        let mut binary2_names = Vec::with_capacity(len);
+        let mut binary_pairs = Vec::with_capacity(len);
+        let mut jaccard_indices = Vec::with_capacity(len);
+        let mut instruction_similarities = Vec::with_capacity(len);
+        let mut function_similarities = Vec::with_capacity(len);
+        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut binary1_paths = Vec::with_capacity(len);
+        let mut binary2_paths = Vec::with_capacity(len);
+
+        for (first, second, similarity) in pairs {
+            let left = &binaries[*first];
+            let right = &binaries[*second];
+            binary1_names.push(left.name.as_str());
+            binary2_names.push(right.name.as_str());
+            binary_pairs.push(serde_json::to_string(&[&left.path, &right.path])?);
+            jaccard_indices.push(similarity.overall_similarity);
+            instruction_similarities.push(similarity.chunk_4_similarity);
+            function_similarities.push(similarity.chunk_16_similarity);
+            basic_block_similarities.push(similarity.chunk_8_similarity);
+            binary1_paths.push(left.path.as_str());
+            binary2_paths.push(right.path.as_str());
+        }
+
+        let columns: Vec<Arc<dyn Array>> = vec![
+            Arc::new(StringArray::from(binary1_names)),
+            Arc::new(StringArray::from(binary2_names)),
+            Arc::new(StringArray::from(binary_pairs)),
+            Arc::new(Float64Array::from(jaccard_indices)),
+            Arc::new(Float64Array::from(instruction_similarities)),
+            Arc::new(Float64Array::from(function_similarities)),
+            Arc::new(Float64Array::from(basic_block_similarities)),
+            Arc::new(StringArray::from(binary1_paths)),
+            Arc::new(StringArray::from(binary2_paths)),
+        ];
+
+        RecordBatch::try_new(schema.clone(), columns).context("Failed to create record batch")
+    }
+
     fn create_record_batch(
         &self,
         results: &[ComparisonResult],
         schema: &Arc<Schema>,
     ) -> Result<RecordBatch> {
-        let mut binary1_names = Vec::new();
-        let mut binary2_names = Vec::new();
-        let mut binary_pairs = Vec::new();
-        let mut jaccard_indices = Vec::new();
-        let mut instruction_similarities = Vec::new();
-        let mut function_similarities = Vec::new();
-        let mut basic_block_similarities = Vec::new();
+        let len = results.len();
+        let mut binary1_names = Vec::with_capacity(len);
+        let mut binary2_names = Vec::with_capacity(len);
+        let mut binary_pairs = Vec::with_capacity(len);
+        let mut jaccard_indices = Vec::with_capacity(len);
+        let mut instruction_similarities = Vec::with_capacity(len);
+        let mut function_similarities = Vec::with_capacity(len);
+        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut binary1_paths = Vec::with_capacity(len);
+        let mut binary2_paths = Vec::with_capacity(len);
 
         for result in results {
             let similarity = &result.similarity;
@@ -97,6 +197,8 @@ impl ParquetExporter {
             instruction_similarities.push(similarity.chunk_4_similarity);
             function_similarities.push(similarity.chunk_16_similarity);
             basic_block_similarities.push(similarity.chunk_8_similarity);
+            binary1_paths.push(result.binary1_path.as_str());
+            binary2_paths.push(result.binary2_path.as_str());
         }
 
         let columns: Vec<Arc<dyn Array>> = vec![
@@ -107,18 +209,8 @@ impl ParquetExporter {
             Arc::new(Float64Array::from(instruction_similarities)),
             Arc::new(Float64Array::from(function_similarities)),
             Arc::new(Float64Array::from(basic_block_similarities)),
-            Arc::new(StringArray::from(
-                results
-                    .iter()
-                    .map(|result| result.binary1_path.as_str())
-                    .collect::<Vec<_>>(),
-            )),
-            Arc::new(StringArray::from(
-                results
-                    .iter()
-                    .map(|result| result.binary2_path.as_str())
-                    .collect::<Vec<_>>(),
-            )),
+            Arc::new(StringArray::from(binary1_paths)),
+            Arc::new(StringArray::from(binary2_paths)),
         ];
 
         RecordBatch::try_new(schema.clone(), columns).context("Failed to create record batch")
@@ -127,25 +219,34 @@ impl ParquetExporter {
     pub fn export_detailed_results(
         &self,
         results: &[ComparisonResult],
-        _metadata: &[(&str, &str)],
+        metadata: &[(&str, &str)],
         output_path: &str,
     ) -> Result<()> {
-        let schema = self.create_detailed_schema();
-        let record_batch = self.create_detailed_record_batch(results, _metadata, &schema)?;
+        let schema = self.create_detailed_schema(metadata);
 
         let mut output = AtomicOutput::new(Path::new(output_path))
             .context("Failed to create temporary output")?;
 
         let mut writer = ArrowWriter::try_new(
-            &mut output.file,
-            schema,
+            output.file_mut(),
+            schema.clone(),
             Some(self.writer_properties.clone()),
         )
         .context("Failed to create Arrow writer")?;
 
-        writer
-            .write(&record_batch)
-            .context("Failed to write record batch")?;
+        if results.is_empty() {
+            let empty_batch = self.create_detailed_record_batch(&[], &schema)?;
+            writer
+                .write(&empty_batch)
+                .context("Failed to write record batch")?;
+        } else {
+            for chunk in results.chunks(PARQUET_BATCH_ROWS) {
+                let record_batch = self.create_detailed_record_batch(chunk, &schema)?;
+                writer
+                    .write(&record_batch)
+                    .context("Failed to write record batch")?;
+            }
+        }
 
         writer.close().context("Failed to close writer")?;
         output.commit().context("Failed to publish report")?;
@@ -153,7 +254,7 @@ impl ParquetExporter {
         Ok(())
     }
 
-    fn create_detailed_schema(&self) -> Arc<Schema> {
+    fn create_detailed_schema(&self, metadata: &[(&str, &str)]) -> Arc<Schema> {
         let fields = vec![
             Field::new("binary_name", DataType::Utf8, false),
             Field::new("binary_path", DataType::Utf8, false),
@@ -165,23 +266,27 @@ impl ParquetExporter {
             Field::new("analyzer_version", DataType::Utf8, false),
         ];
 
-        Arc::new(Schema::new(fields))
+        let meta_map: HashMap<String, String> = metadata
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        Arc::new(Schema::new_with_metadata(fields, meta_map))
     }
 
     fn create_detailed_record_batch(
         &self,
         results: &[ComparisonResult],
-        _metadata: &[(&str, &str)],
         schema: &Arc<Schema>,
     ) -> Result<RecordBatch> {
-        let mut binary_names = Vec::new();
-        let mut binary_paths = Vec::new();
-        let mut instruction_similarities = Vec::new();
-        let mut function_similarities = Vec::new();
-        let mut basic_block_similarities = Vec::new();
-        let mut overall_similarities = Vec::new();
-        let mut timestamps = Vec::new();
-        let mut versions = Vec::new();
+        let len = results.len();
+        let mut binary_names = Vec::with_capacity(len);
+        let mut binary_paths = Vec::with_capacity(len);
+        let mut instruction_similarities = Vec::with_capacity(len);
+        let mut function_similarities = Vec::with_capacity(len);
+        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut overall_similarities = Vec::with_capacity(len);
+        let mut timestamps = Vec::with_capacity(len);
+        let mut versions = Vec::with_capacity(len);
 
         let timestamp = chrono::Utc::now().to_rfc3339();
         let version = env!("CARGO_PKG_VERSION");

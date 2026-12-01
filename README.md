@@ -31,12 +31,9 @@ This plugin computes **byte-level** Jaccard similarity between binary files and 
    cargo build --locked --release
    ```
 
-   If Binary Ninja reports that the plugin was built for an outdated core ABI, update the lockfile deliberately and rebuild:
-
-   ```bash
-   cargo update
-   cargo build --locked --release
-   ```
+   `jaccard_analyzer` is a standalone Rust CLI invoked by `__init__.py` and does
+   not link against `binaryninjacore`, so it does not require rebuilding on
+   Binary Ninja core ABI updates.
 
 3. **Install Plugin**:
    - Copy the plugin directory to your Binary Ninja plugins folder
@@ -69,7 +66,7 @@ The plugin includes a standalone CLI tool:
 ./target/release/jaccard_analyzer -f /path/to/binaries -o results.parquet -p \
   --max-pairwise-files 512 --max-pairwise-input-mib 1024
 
-# Compare reference binary against folder
+# Compare reference binary against folder (`-r` and `-p` are mutually exclusive)
 ./target/release/jaccard_analyzer -r reference.bin -f /path/to/binaries -o results.parquet
 ```
 
@@ -84,12 +81,15 @@ The analyzer reads each file's raw bytes and collects aligned byte chunks of thr
 3. **8-byte chunks**: exact byte values packed into a `u64`
 
 Each set is a sorted, deduplicated vector of packed chunks (`ChunkSet`).
-Intersection skips disjoint value ranges and uses binary searches when one
-set has at least 32 times as many full chunks as the other. Comparable sets
-use a linear merge. Direct comparison of packed values gives exact matches
+Intersection skips disjoint value ranges and uses narrowing binary searches
+when one set has at least 32 times as many full chunks as the other. Comparable
+sets use a linear merge. Direct comparison of packed values gives exact matches
 at each width. A short final chunk is compared separately, which keeps
 `"AB"` distinct from `"AB\0\0"`. Reference mode releases the original
-reference bytes after extracting its chunk sets.
+reference bytes after extracting its chunk sets. Pairwise mode flattens pair
+indices before parallel evaluation for even multi-core load balancing and writes
+Parquet in fixed-size 65,536-row batches directly from the loaded feature
+records without cloning pair metadata strings.
 
 On a 60-file, 86 MB corpus (1,770 pairs, Apple silicon), the pairwise run
 went from 3.7–4.0 s and 425 MB peak memory to 0.4–0.6 s and 215 MB.
@@ -176,29 +176,16 @@ cargo fmt
 
 **Python Dependencies**:
 - Binary Ninja API
-- `pandas` (optional, for Parquet export fallback)
 
 ## Architecture
 
 ```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
-│   Binary Ninja  │    │   Python Plugin  │    │  Rust Analyzer  │
-│      UI         │◄──►│    (__init__.py) │◄──►│   (lib.rs)      │
-└─────────────────┘    └──────────────────┘    └─────────────────┘
-                              │                          │
-                              ▼                          ▼
-                       ┌──────────────┐         ┌─────────────────┐
-                       │   Feature    │         │   Similarity    │
-                       │  Extraction  │         │  Calculation    │
-                       └──────────────┘         └─────────────────┘
-                              │                          │
-                              └────────┬─────────────────┘
-                                       │
-                                       ▼
-                               ┌──────────────┐
-                               │   Parquet    │
-                               │   Export     │
-                               └──────────────┘
+┌─────────────────┐    ┌──────────────────┐    ┌──────────────────────────────┐
+│   Binary Ninja  │    │   Python Plugin  │    │   Rust CLI (jaccard_analyzer)│
+│      UI         │◄──►│   (__init__.py)  │───►│   1. Feature Extraction      │
+└─────────────────┘    │  (dialogs, task, │    │   2. Parallel Jaccard        │
+                       │   cancellation)  │    │   3. Chunked Parquet Export  │
+                       └──────────────────┘    └──────────────────────────────┘
 ```
 
 ## Performance
@@ -207,11 +194,13 @@ A local release benchmark on two copied Binary Ninja dylibs totaling
 308.1 MiB averaged 18.460 seconds before exact 4-/8-byte packing and
 5.968 seconds after it, across two alternating runs of each engine on
 16 October 2026 (3.09× faster). Every output field and score matched.
-Performance depends on the input and machine. The 8-byte feature keys use
-128 bits to retain chunk length, so those sets require more storage.
+Performance depends on the input and machine. Full 4-, 8-, and 16-byte chunks
+are packed directly into `u32`, `u64`, and `u128` vectors, with any short final
+tail stored separately.
 
-All 14 Rust tests pass, including a raw-byte-set oracle over 16,900 input
-pairs, empty inputs, repeated chunks, and partial tails. All targets pass
+All 22 Rust tests pass, including a raw-byte-set oracle over 16,900 input
+pairs, empty inputs, repeated chunks, partial tails, CLI flag conflicts, and
+atomic report output. All targets pass
 `cargo clippy --locked --all-targets -- -D warnings`.
 
 Both registered menu commands also passed a fresh Binary Ninja Personal

@@ -70,11 +70,24 @@ impl<T: Copy + Ord + Send> ChunkSet<T> {
             return shared_tail;
         }
         // A handful of lookups is cheaper than scanning a much larger set.
+        // Both slices are sorted, so narrow the search window on each match/miss.
         if large.len() / small.len() >= 32 {
-            let shared = small
-                .iter()
-                .filter(|value| large.binary_search(value).is_ok())
-                .count();
+            let mut rest = large;
+            let mut shared = 0;
+            for value in small {
+                if rest.is_empty() {
+                    break;
+                }
+                match rest.binary_search(value) {
+                    Ok(idx) => {
+                        shared += 1;
+                        rest = &rest[idx + 1..];
+                    }
+                    Err(idx) => {
+                        rest = &rest[idx..];
+                    }
+                }
+            }
             return shared + shared_tail;
         }
 
@@ -179,7 +192,7 @@ fn run_jaccard_analysis(reference_path: &str, folder_path: &str, output_path: &s
                 binary2: name,
                 binary1_path: reference_path.clone(),
                 binary2_path: features.path.clone(),
-                pair_path: format!("{} <-> {}", reference_path, path.display()),
+                pair_path: String::new(),
                 similarity,
             })
         })
@@ -198,7 +211,9 @@ fn reject_output_aliases<'a>(
 ) -> Result<()> {
     if let Ok(output) = std::fs::canonicalize(output_path) {
         for input in inputs {
-            if output == std::fs::canonicalize(input)? {
+            let resolved = std::fs::canonicalize(input)
+                .with_context(|| format!("Failed to resolve input path: {}", input.display()))?;
+            if output == resolved {
                 bail!(
                     "Output report would overwrite input binary: {}",
                     input.display()
@@ -343,38 +358,41 @@ fn run_pairwise_jaccard_analysis(
     let analyzer = JaccardAnalyzer::new();
     let exporter = ParquetExporter::new();
 
-    // Compare each unordered pair once (the upper triangle). Pairs are
-    // independent, so they run in parallel; collect keeps them in order.
-    let results: Vec<ComparisonResult> = (0..binaries.len())
+    // Compare each unordered pair once (the upper triangle). Flatten pair
+    // indices first so work balances evenly across threads even when early
+    // binaries are much larger than later ones; collect keeps row order.
+    let pair_count = binaries
+        .len()
+        .saturating_mul(binaries.len().saturating_sub(1))
+        / 2;
+    let mut pair_indices = Vec::with_capacity(pair_count);
+    for first in 0..binaries.len() {
+        for second in (first + 1)..binaries.len() {
+            pair_indices.push((first, second));
+        }
+    }
+
+    let pairs: Vec<(usize, usize, JaccardSimilarity)> = pair_indices
         .into_par_iter()
-        .flat_map_iter(|first| {
+        .map(|(first, second)| {
             let binary1 = &binaries[first];
-            let analyzer = &analyzer;
-            binaries[first + 1..].iter().map(move |binary2| {
-                let similarity = analyzer.calculate_similarity(binary1, binary2);
-                debug!(
-                    "Compared {} vs {}: overall similarity = {:.4}",
-                    binary1.name, binary2.name, similarity.overall_similarity
-                );
-                ComparisonResult {
-                    binary1: binary1.name.clone(),
-                    binary2: binary2.name.clone(),
-                    binary1_path: binary1.path.clone(),
-                    binary2_path: binary2.path.clone(),
-                    pair_path: format!("{} <-> {}", binary1.path, binary2.path),
-                    similarity,
-                }
-            })
+            let binary2 = &binaries[second];
+            let similarity = analyzer.calculate_similarity(binary1, binary2);
+            debug!(
+                "Compared {} vs {}: overall similarity = {:.4}",
+                binary1.name, binary2.name, similarity.overall_similarity
+            );
+            (first, second, similarity)
         })
         .collect();
 
-    info!("Calculated {} pairwise similarities", results.len());
+    info!("Calculated {} pairwise similarities", pairs.len());
 
-    if results.is_empty() {
+    if pairs.is_empty() {
         info!("No similarity pairs found; writing an empty Parquet result");
     }
 
-    exporter.export_results(&results, output_path)?;
+    exporter.export_pairwise_results(&binaries, &pairs, output_path)?;
     info!("Results exported to {}", output_path);
 
     Ok(())
@@ -537,6 +555,24 @@ mod pairwise_limit_tests {
     fn rejects_invalid_configured_limits() {
         assert!(validate_pairwise_limits(0, 0, 1, 512).is_err());
         assert!(validate_pairwise_limits(0, 0, 2, 0).is_err());
+    }
+
+    #[test]
+    fn missing_reference_reports_path_even_when_output_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let existing_output = directory.path().join("existing.parquet");
+        std::fs::write(&existing_output, b"old report").unwrap();
+        let missing_ref = directory.path().join("does_not_exist.bin");
+        let err = super::analyze_folder_jaccard(
+            missing_ref.to_str().unwrap(),
+            directory.path().to_str().unwrap(),
+            existing_output.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("does_not_exist.bin"),
+            "unexpected error: {err:#}"
+        );
     }
 }
 

@@ -5,10 +5,8 @@ use rust_jaccard::{
     DEFAULT_MAX_PAIRWISE_FILES, DEFAULT_MAX_PAIRWISE_INPUT_BYTES,
 };
 
-fn main() -> Result<()> {
-    env_logger::init();
-
-    let matches = Command::new("Jaccard Binary Analyzer")
+fn build_cli() -> Command {
+    Command::new("Jaccard Binary Analyzer")
         .version("0.1.0")
         .about("Performs Jaccard similarity analysis on binary files")
         .arg(
@@ -40,6 +38,7 @@ fn main() -> Result<()> {
                 .short('p')
                 .long("pairwise")
                 .help("Perform pairwise comparison of all binaries (default mode)")
+                .conflicts_with("reference")
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
@@ -58,7 +57,12 @@ fn main() -> Result<()> {
                 .value_parser(clap::value_parser!(u64))
                 .default_value("512"),
         )
-        .get_matches();
+}
+
+fn main() -> Result<()> {
+    env_logger::init();
+
+    let matches = build_cli().get_matches();
 
     let folder_path = matches.get_one::<String>("folder").unwrap();
     let output_path = matches.get_one::<String>("output").unwrap();
@@ -98,4 +102,24 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_cli;
+
+    #[test]
+    fn rejects_pairwise_and_reference_flags_together() {
+        let result = build_cli().try_get_matches_from([
+            "jaccard_analyzer",
+            "-p",
+            "-r",
+            "ref.bin",
+            "-f",
+            "dir",
+            "-o",
+            "out.parquet",
+        ]);
+        assert!(result.is_err());
+    }
 }

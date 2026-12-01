@@ -62,6 +62,7 @@ class JaccardTask(BackgroundTaskThread):
         self.success_message = success_message
 
     def run(self):
+        process = None
         try:
             process = subprocess.Popen(
                 self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -92,6 +93,14 @@ class JaccardTask(BackgroundTaskThread):
             message = f"Analysis failed: {error}"
             log_error(message)
             _show_message("Error", message)
+        finally:
+            if process is not None and process.poll() is None:
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except Exception:
+                    pass
+                _remove_partial_reports(self.command, process.pid)
 
 
 def _original_binary_path(bv):
