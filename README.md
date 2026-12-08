@@ -149,11 +149,14 @@ cargo build --locked
 ### Testing
 
 ```bash
-# Run all tests
+# Run Rust tests
 cargo test --locked
 
 # Run with verbose output
 cargo test --locked -- --nocapture
+
+# Run Python plugin wrapper tests
+python3 -m unittest discover -s tests -v
 ```
 
 ### Linting
