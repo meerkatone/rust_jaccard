@@ -37,6 +37,7 @@ This plugin computes **byte-level** Jaccard similarity between binary files and 
 
 3. **Install Plugin**:
    - Copy the plugin directory to your Binary Ninja plugins folder
+   - Optionally copy `target/release/jaccard_analyzer` into the parent Binary Ninja plugins folder (as `rebuild_plugins.sh` does) and run `cargo clean` to reclaim disk space; `__init__.py` prefers the installed `plugins/jaccard_analyzer` binary and falls back to `rust_jaccard/target/release/jaccard_analyzer`
    - The plugin will automatically register when Binary Ninja starts
 
 ## Usage

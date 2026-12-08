@@ -18,14 +18,20 @@ from binaryninja.interaction import get_directory_name_input, get_save_filename_
 # Plugin directory
 plugin_dir = os.path.dirname(os.path.abspath(__file__))
 
-# Check if the Rust binary exists
-rust_binary_path = os.path.join(plugin_dir, "target", "release", "jaccard_analyzer")
-if os.name == 'nt':  # Windows
-    rust_binary_path += ".exe"
+# Check if the Rust binary exists (prefer installed copy in plugins dir, fall back to target/release)
+_binary_name = "jaccard_analyzer.exe" if os.name == 'nt' else "jaccard_analyzer"
+_candidate_paths = [
+    os.path.join(os.path.dirname(plugin_dir), _binary_name),
+    os.path.join(plugin_dir, "target", "release", _binary_name),
+]
+rust_binary_path = next((p for p in _candidate_paths if os.path.exists(p)), _candidate_paths[0])
 
 rust_available = os.path.exists(rust_binary_path)
 if not rust_available:
-    log_error(f"Rust binary not found at {rust_binary_path}. Please build with 'cargo build --release'")
+    log_error(
+        f"Rust binary not found at {_candidate_paths[0]} or {_candidate_paths[1]}. "
+        "Please run rebuild_plugins.sh or 'cargo build --release'"
+    )
 
 def _show_message(title, message):
     bn.execute_on_main_thread(
