@@ -267,22 +267,40 @@ fn is_binary_file(path: &Path) -> Result<bool> {
 
     let mut file =
         std::fs::File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
-    let mut header = [0u8; 4];
-    if let Err(error) = file.read_exact(&mut header) {
-        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+    let mut header = [0u8; 8];
+    let mut read_len = 0;
+    while read_len < header.len() {
+        match file.read(&mut header[read_len..]) {
+            Ok(0) => break,
+            Ok(n) => read_len += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Failed to read {}", path.display()));
+            }
+        }
+    }
+    if read_len < 4 {
+        return Ok(false);
+    }
+    let magic = &header[..4];
+    if magic == [0xca, 0xfe, 0xba, 0xbe] {
+        // Distinguish 32-bit universal Mach-O (nfat_arch in 1..=32) from Java
+        // .class files, which share 0xCAFEBABE and store major_version >= 45 in
+        // bytes 6..8 (so the big-endian u32 in bytes 4..8 is >= 45).
+        if read_len < 8 {
             return Ok(false);
         }
-        return Err(error).with_context(|| format!("Failed to read {}", path.display()));
+        let nfat_arch = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        return Ok((1..=32).contains(&nfat_arch));
     }
-    Ok(header.starts_with(b"MZ")
-        || header.starts_with(b"\x7fELF")
+    Ok(magic.starts_with(b"MZ")
+        || magic.starts_with(b"\x7fELF")
         || matches!(
-            header,
+            magic,
             [0xfe, 0xed, 0xfa, 0xce]
                 | [0xce, 0xfa, 0xed, 0xfe]
                 | [0xfe, 0xed, 0xfa, 0xcf]
                 | [0xcf, 0xfa, 0xed, 0xfe]
-                | [0xca, 0xfe, 0xba, 0xbe]
                 | [0xca, 0xfe, 0xba, 0xbf]
         ))
 }
@@ -513,13 +531,23 @@ mod pairwise_limit_tests {
     fn detects_universal_binaries_by_magic() {
         let directory = tempfile::tempdir().unwrap();
         for (name, magic) in [
-            ("fat32", [0xca, 0xfe, 0xba, 0xbe]),
-            ("fat64", [0xca, 0xfe, 0xba, 0xbf]),
+            (
+                "fat32",
+                &[0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02][..],
+            ),
+            (
+                "fat64",
+                &[0xca, 0xfe, 0xba, 0xbf, 0x00, 0x00, 0x00, 0x02][..],
+            ),
         ] {
             let file = directory.path().join(name);
             std::fs::write(&file, magic).unwrap();
             assert!(is_binary_file(&file).unwrap(), "{name}");
         }
+        // Java .class files share 0xCAFEBABE with major_version >= 45 in bytes 6..8.
+        let java_class = directory.path().join("Sample.class");
+        std::fs::write(&java_class, [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 52]).unwrap();
+        assert!(!is_binary_file(&java_class).unwrap());
         let text = directory.path().join("notes");
         std::fs::write(&text, b"text").unwrap();
         assert!(!is_binary_file(&text).unwrap());

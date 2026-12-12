@@ -64,7 +64,7 @@ impl JaccardAnalyzer {
         }
 
         let intersection_size = set1.intersection_len(set2);
-        let union_size = set1.len() + set2.len() - intersection_size;
+        let union_size = (set1.len() - intersection_size) + set2.len();
 
         if union_size == 0 {
             0.0

@@ -134,9 +134,9 @@ impl ParquetExporter {
         let mut binary2_names = Vec::with_capacity(len);
         let mut binary_pairs = Vec::with_capacity(len);
         let mut jaccard_indices = Vec::with_capacity(len);
-        let mut instruction_similarities = Vec::with_capacity(len);
-        let mut function_similarities = Vec::with_capacity(len);
-        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut chunk_4_similarities = Vec::with_capacity(len);
+        let mut chunk_16_similarities = Vec::with_capacity(len);
+        let mut chunk_8_similarities = Vec::with_capacity(len);
         let mut binary1_paths = Vec::with_capacity(len);
         let mut binary2_paths = Vec::with_capacity(len);
 
@@ -147,9 +147,9 @@ impl ParquetExporter {
             binary2_names.push(right.name.as_str());
             binary_pairs.push(serde_json::to_string(&[&left.path, &right.path])?);
             jaccard_indices.push(similarity.overall_similarity);
-            instruction_similarities.push(similarity.chunk_4_similarity);
-            function_similarities.push(similarity.chunk_16_similarity);
-            basic_block_similarities.push(similarity.chunk_8_similarity);
+            chunk_4_similarities.push(similarity.chunk_4_similarity);
+            chunk_16_similarities.push(similarity.chunk_16_similarity);
+            chunk_8_similarities.push(similarity.chunk_8_similarity);
             binary1_paths.push(left.path.as_str());
             binary2_paths.push(right.path.as_str());
         }
@@ -159,9 +159,9 @@ impl ParquetExporter {
             Arc::new(StringArray::from(binary2_names)),
             Arc::new(StringArray::from(binary_pairs)),
             Arc::new(Float64Array::from(jaccard_indices)),
-            Arc::new(Float64Array::from(instruction_similarities)),
-            Arc::new(Float64Array::from(function_similarities)),
-            Arc::new(Float64Array::from(basic_block_similarities)),
+            Arc::new(Float64Array::from(chunk_4_similarities)),
+            Arc::new(Float64Array::from(chunk_16_similarities)),
+            Arc::new(Float64Array::from(chunk_8_similarities)),
             Arc::new(StringArray::from(binary1_paths)),
             Arc::new(StringArray::from(binary2_paths)),
         ];
@@ -179,9 +179,9 @@ impl ParquetExporter {
         let mut binary2_names = Vec::with_capacity(len);
         let mut binary_pairs = Vec::with_capacity(len);
         let mut jaccard_indices = Vec::with_capacity(len);
-        let mut instruction_similarities = Vec::with_capacity(len);
-        let mut function_similarities = Vec::with_capacity(len);
-        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut chunk_4_similarities = Vec::with_capacity(len);
+        let mut chunk_16_similarities = Vec::with_capacity(len);
+        let mut chunk_8_similarities = Vec::with_capacity(len);
         let mut binary1_paths = Vec::with_capacity(len);
         let mut binary2_paths = Vec::with_capacity(len);
 
@@ -194,9 +194,9 @@ impl ParquetExporter {
                 &result.binary2_path,
             ])?);
             jaccard_indices.push(similarity.overall_similarity);
-            instruction_similarities.push(similarity.chunk_4_similarity);
-            function_similarities.push(similarity.chunk_16_similarity);
-            basic_block_similarities.push(similarity.chunk_8_similarity);
+            chunk_4_similarities.push(similarity.chunk_4_similarity);
+            chunk_16_similarities.push(similarity.chunk_16_similarity);
+            chunk_8_similarities.push(similarity.chunk_8_similarity);
             binary1_paths.push(result.binary1_path.as_str());
             binary2_paths.push(result.binary2_path.as_str());
         }
@@ -206,9 +206,9 @@ impl ParquetExporter {
             Arc::new(StringArray::from(binary2_names)),
             Arc::new(StringArray::from(binary_pairs)),
             Arc::new(Float64Array::from(jaccard_indices)),
-            Arc::new(Float64Array::from(instruction_similarities)),
-            Arc::new(Float64Array::from(function_similarities)),
-            Arc::new(Float64Array::from(basic_block_similarities)),
+            Arc::new(Float64Array::from(chunk_4_similarities)),
+            Arc::new(Float64Array::from(chunk_16_similarities)),
+            Arc::new(Float64Array::from(chunk_8_similarities)),
             Arc::new(StringArray::from(binary1_paths)),
             Arc::new(StringArray::from(binary2_paths)),
         ];
@@ -234,14 +234,15 @@ impl ParquetExporter {
         )
         .context("Failed to create Arrow writer")?;
 
+        let timestamp = chrono::Utc::now().to_rfc3339();
         if results.is_empty() {
-            let empty_batch = self.create_detailed_record_batch(&[], &schema)?;
+            let empty_batch = self.create_detailed_record_batch(&[], &schema, &timestamp)?;
             writer
                 .write(&empty_batch)
                 .context("Failed to write record batch")?;
         } else {
             for chunk in results.chunks(PARQUET_BATCH_ROWS) {
-                let record_batch = self.create_detailed_record_batch(chunk, &schema)?;
+                let record_batch = self.create_detailed_record_batch(chunk, &schema, &timestamp)?;
                 writer
                     .write(&record_batch)
                     .context("Failed to write record batch")?;
@@ -277,38 +278,38 @@ impl ParquetExporter {
         &self,
         results: &[ComparisonResult],
         schema: &Arc<Schema>,
+        timestamp: &str,
     ) -> Result<RecordBatch> {
         let len = results.len();
         let mut binary_names = Vec::with_capacity(len);
         let mut binary_paths = Vec::with_capacity(len);
-        let mut instruction_similarities = Vec::with_capacity(len);
-        let mut function_similarities = Vec::with_capacity(len);
-        let mut basic_block_similarities = Vec::with_capacity(len);
+        let mut chunk_4_similarities = Vec::with_capacity(len);
+        let mut chunk_16_similarities = Vec::with_capacity(len);
+        let mut chunk_8_similarities = Vec::with_capacity(len);
         let mut overall_similarities = Vec::with_capacity(len);
         let mut timestamps = Vec::with_capacity(len);
         let mut versions = Vec::with_capacity(len);
 
-        let timestamp = chrono::Utc::now().to_rfc3339();
         let version = env!("CARGO_PKG_VERSION");
 
         for result in results {
             let similarity = &result.similarity;
             binary_names.push(result.binary2.as_str());
             binary_paths.push(result.binary2_path.as_str());
-            instruction_similarities.push(similarity.chunk_4_similarity);
-            function_similarities.push(similarity.chunk_16_similarity);
-            basic_block_similarities.push(similarity.chunk_8_similarity);
+            chunk_4_similarities.push(similarity.chunk_4_similarity);
+            chunk_16_similarities.push(similarity.chunk_16_similarity);
+            chunk_8_similarities.push(similarity.chunk_8_similarity);
             overall_similarities.push(similarity.overall_similarity);
-            timestamps.push(timestamp.as_str());
+            timestamps.push(timestamp);
             versions.push(version);
         }
 
         let columns: Vec<Arc<dyn Array>> = vec![
             Arc::new(StringArray::from(binary_names)),
             Arc::new(StringArray::from(binary_paths)),
-            Arc::new(Float64Array::from(instruction_similarities)),
-            Arc::new(Float64Array::from(function_similarities)),
-            Arc::new(Float64Array::from(basic_block_similarities)),
+            Arc::new(Float64Array::from(chunk_4_similarities)),
+            Arc::new(Float64Array::from(chunk_16_similarities)),
+            Arc::new(Float64Array::from(chunk_8_similarities)),
             Arc::new(Float64Array::from(overall_similarities)),
             Arc::new(StringArray::from(timestamps)),
             Arc::new(StringArray::from(versions)),

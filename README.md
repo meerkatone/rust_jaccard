@@ -256,17 +256,18 @@ Enable debug logging:
 RUST_LOG=debug ./target/release/jaccard_analyzer [args...]
 ```
 
-Reports now use a unique temporary file beside the destination, followed by
-close, sync, and atomic rename. Failed exports preserve an existing report.
+### Safety & Reliability
 
-Both commands run as a cancellable background task. Cancelling kills the
-analyzer, removes its temporary file, and leaves any existing report in place.
-
-The native macOS folder and save panels were visually checked in Personal
-6.1.10951-dev. They open in the intended binary directory and show the complete
-Parquet filename. Both panels cancel cleanly.
-
-The analyzer refuses an output path that resolves to a discovered input binary
-or the reference binary (including symbolic-link aliases). The destination
-is resolved once per run before analysis starts. Choose a separate
-report filename so an analysis cannot replace its source binary with Parquet.
+- Reports use a unique temporary file beside the destination, followed by close,
+  sync, and atomic rename. Failed exports preserve an existing report.
+- Both commands run as a cancellable background task. Cancelling kills the
+  analyzer, removes its temporary file, and leaves any existing report in place.
+- The native macOS folder and save panels were visually checked in Personal
+  6.1.10951-dev. They open in the intended binary directory and show the complete
+  Parquet filename. Both panels cancel cleanly.
+- The analyzer refuses an output path that resolves to a discovered input binary
+  or the reference binary (including symbolic-link aliases). The destination is
+  resolved once per run before analysis starts, so an analysis cannot replace its
+  source binary with Parquet.
+- Magic-byte detection distinguishes 32-bit universal Mach-O binaries from Java
+  `.class` files (which share `0xCAFEBABE`).

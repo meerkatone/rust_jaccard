@@ -61,8 +61,16 @@ class JaccardDialogTests(unittest.TestCase):
                 self.assertEqual(folder_dialog.call_args.args[1], directory)
                 self.assertEqual(save_dialog.call_args.args[1], "Parquet files (*.parquet)")
                 self.assertEqual(save_dialog.call_args.args[2], str(Path(directory) / f"jaccard_{mode}.parquet"))
-                expected = ["/analyzer", "-r", str(original)] if mode == "reference" else ["/analyzer", "-p"]
-                self.assertEqual(task.call_args.args[0], expected + ["-f", directory, "-o", output])
+                expected = (
+                    ["/analyzer", f"--reference={original}"]
+                    if mode == "reference"
+                    else ["/analyzer", "--pairwise"]
+                )
+                self.assertEqual(
+                    task.call_args.args[0],
+                    expected + [f"--folder={directory}", f"--output={output}"],
+                )
+                self.assertEqual(task.call_args.kwargs.get("output_path"), output)
                 task.return_value.start.assert_called_once()
                 task.reset_mock()
                 folder_dialog.return_value = None

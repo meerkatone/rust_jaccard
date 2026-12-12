@@ -24,9 +24,13 @@ _candidate_paths = [
     os.path.join(os.path.dirname(plugin_dir), _binary_name),
     os.path.join(plugin_dir, "target", "release", _binary_name),
 ]
-rust_binary_path = next((p for p in _candidate_paths if os.path.exists(p)), _candidate_paths[0])
+def _is_executable_file(path):
+    return os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK))
 
-rust_available = os.path.exists(rust_binary_path)
+
+rust_binary_path = next((p for p in _candidate_paths if _is_executable_file(p)), _candidate_paths[0])
+
+rust_available = _is_executable_file(rust_binary_path)
 if not rust_available:
     log_error(
         f"Rust binary not found at {_candidate_paths[0]} or {_candidate_paths[1]}. "
@@ -41,15 +45,22 @@ def _show_message(title, message):
     )
 
 
-def _remove_partial_reports(command, pid):
+def _remove_partial_reports(command, pid, output_path=None):
     """Delete the temporary report a terminated analyzer left behind.
 
     The analyzer writes `.bn-report-<pid>-<n>.tmp` beside the requested output
     and renames it when complete; a killed process cannot clean it up.
     """
-    try:
-        output = command[command.index("-o") + 1]
-    except (ValueError, IndexError):
+    output = output_path
+    if not output:
+        for index, token in enumerate(command):
+            if token == "-o" and index + 1 < len(command):
+                output = command[index + 1]
+                break
+            if token.startswith("--output="):
+                output = token.split("=", 1)[1]
+                break
+    if not output:
         return
     directory = os.path.dirname(os.path.abspath(output))
     for path in glob.glob(os.path.join(glob.escape(directory), f".bn-report-{pid}-*.tmp")):
@@ -62,10 +73,11 @@ def _remove_partial_reports(command, pid):
 class JaccardTask(BackgroundTaskThread):
     POLL_SECONDS = 0.2
 
-    def __init__(self, command, success_message):
+    def __init__(self, command, success_message, output_path=None):
         super().__init__("Jaccard byte similarity analysis", True)
         self.command = command
         self.success_message = success_message
+        self.output_path = output_path
 
     def run(self):
         process = None
@@ -82,7 +94,7 @@ class JaccardTask(BackgroundTaskThread):
                         continue
                     process.kill()
                     process.communicate()
-                    _remove_partial_reports(self.command, process.pid)
+                    _remove_partial_reports(self.command, process.pid, self.output_path)
                     log_info("Jaccard analysis cancelled; no report was written")
                     return
             if process.returncode != 0:
@@ -106,7 +118,7 @@ class JaccardTask(BackgroundTaskThread):
                     process.wait(timeout=5)
                 except Exception:
                     pass
-                _remove_partial_reports(self.command, process.pid)
+                _remove_partial_reports(self.command, process.pid, self.output_path)
 
 
 def _original_binary_path(bv):
@@ -148,9 +160,16 @@ def analyze_folder_jaccard(bv):
     if not output_path:
         return
 
-    command = [rust_binary_path, "-r", current_path, "-f", folder_path, "-o", output_path]
+    command = [
+        rust_binary_path,
+        f"--reference={current_path}",
+        f"--folder={folder_path}",
+        f"--output={output_path}",
+    ]
     JaccardTask(
-        command, f"Analysis completed. Results saved to {output_path}"
+        command,
+        f"Analysis completed. Results saved to {output_path}",
+        output_path=output_path,
     ).start()
 
 def analyze_folder_pairwise_jaccard(bv):
@@ -175,9 +194,16 @@ def analyze_folder_pairwise_jaccard(bv):
     if not output_path:
         return
 
-    command = [rust_binary_path, "-p", "-f", folder_path, "-o", output_path]
+    command = [
+        rust_binary_path,
+        "--pairwise",
+        f"--folder={folder_path}",
+        f"--output={output_path}",
+    ]
     JaccardTask(
-        command, f"Pairwise analysis completed. Results saved to {output_path}"
+        command,
+        f"Pairwise analysis completed. Results saved to {output_path}",
+        output_path=output_path,
     ).start()
 
 # Register the plugin commands
