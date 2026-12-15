@@ -7,7 +7,7 @@ use rust_jaccard::{
 
 fn build_cli() -> Command {
     Command::new("Jaccard Binary Analyzer")
-        .version("0.1.0")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Performs Jaccard similarity analysis on binary files")
         .arg(
             Arg::new("reference")
@@ -45,17 +45,17 @@ fn build_cli() -> Command {
             Arg::new("max-pairwise-files")
                 .long("max-pairwise-files")
                 .value_name("COUNT")
-                .help("Maximum binaries accepted in pairwise mode")
-                .value_parser(clap::value_parser!(usize))
-                .default_value("256"),
+                .help("Maximum binaries accepted in pairwise mode (default: 256)")
+                .conflicts_with("reference")
+                .value_parser(clap::value_parser!(usize)),
         )
         .arg(
             Arg::new("max-pairwise-input-mib")
                 .long("max-pairwise-input-mib")
                 .value_name("MIB")
-                .help("Maximum total input size accepted in pairwise mode")
-                .value_parser(clap::value_parser!(u64))
-                .default_value("512"),
+                .help("Maximum total input size accepted in pairwise mode (default: 512)")
+                .conflicts_with("reference")
+                .value_parser(clap::value_parser!(u64)),
         )
 }
 
@@ -121,5 +121,23 @@ mod tests {
             "out.parquet",
         ]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_pairwise_limits_in_reference_mode() {
+        for flag in ["--max-pairwise-files", "--max-pairwise-input-mib"] {
+            let result = build_cli().try_get_matches_from([
+                "jaccard_analyzer",
+                "-r",
+                "ref.bin",
+                "-f",
+                "dir",
+                "-o",
+                "out.parquet",
+                flag,
+                "16",
+            ]);
+            assert!(result.is_err(), "{flag} should conflict with --reference");
+        }
     }
 }

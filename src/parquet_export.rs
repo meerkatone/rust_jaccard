@@ -2,12 +2,14 @@ use crate::atomic_output::AtomicOutput;
 use crate::jaccard::JaccardSimilarity;
 use crate::BinaryFeatures;
 use anyhow::{Context, Result};
-use arrow::array::{Array, Float64Array, StringArray};
+use arrow::array::{Array, Float64Array, StringArray, StringBuilder};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,7 +25,6 @@ pub struct ComparisonResult {
     pub binary2: String,
     pub binary1_path: String,
     pub binary2_path: String,
-    pub pair_path: String,
     pub similarity: JaccardSimilarity,
 }
 
@@ -42,8 +43,9 @@ impl ParquetExporter {
         let mut output = AtomicOutput::new(Path::new(output_path))
             .context("Failed to create temporary output")?;
 
+        let mut buf_writer = BufWriter::new(output.file_mut());
         let mut writer = ArrowWriter::try_new(
-            output.file_mut(),
+            &mut buf_writer,
             schema.clone(),
             Some(self.writer_properties.clone()),
         )
@@ -64,6 +66,8 @@ impl ParquetExporter {
         }
 
         writer.close().context("Failed to close writer")?;
+        buf_writer.flush().context("Failed to flush output")?;
+        drop(buf_writer);
         output.commit().context("Failed to publish report")?;
 
         Ok(())
@@ -80,8 +84,9 @@ impl ParquetExporter {
         let mut output = AtomicOutput::new(Path::new(output_path))
             .context("Failed to create temporary output")?;
 
+        let mut buf_writer = BufWriter::new(output.file_mut());
         let mut writer = ArrowWriter::try_new(
-            output.file_mut(),
+            &mut buf_writer,
             schema.clone(),
             Some(self.writer_properties.clone()),
         )
@@ -93,8 +98,14 @@ impl ParquetExporter {
                 .write(&empty_batch)
                 .context("Failed to write record batch")?;
         } else {
+            // Pre-escape each binary path once instead of re-escaping O(N^2) times.
+            let json_paths: Vec<String> = binaries
+                .iter()
+                .map(|b| serde_json::to_string(&b.path))
+                .collect::<std::result::Result<_, _>>()?;
             for chunk in pairs.chunks(PARQUET_BATCH_ROWS) {
-                let record_batch = self.create_pairwise_record_batch(binaries, chunk, &schema)?;
+                let record_batch =
+                    self.create_pairwise_record_batch(binaries, &json_paths, chunk, &schema)?;
                 writer
                     .write(&record_batch)
                     .context("Failed to write record batch")?;
@@ -102,6 +113,8 @@ impl ParquetExporter {
         }
 
         writer.close().context("Failed to close writer")?;
+        buf_writer.flush().context("Failed to flush output")?;
+        drop(buf_writer);
         output.commit().context("Failed to publish report")?;
 
         Ok(())
@@ -126,13 +139,15 @@ impl ParquetExporter {
     fn create_pairwise_record_batch(
         &self,
         binaries: &[BinaryFeatures],
+        json_paths: &[String],
         pairs: &[(usize, usize, JaccardSimilarity)],
         schema: &Arc<Schema>,
     ) -> Result<RecordBatch> {
         let len = pairs.len();
         let mut binary1_names = Vec::with_capacity(len);
         let mut binary2_names = Vec::with_capacity(len);
-        let mut binary_pairs = Vec::with_capacity(len);
+        let mut binary_pairs = StringBuilder::with_capacity(len, len * 64);
+        let mut pair_buf = String::with_capacity(128);
         let mut jaccard_indices = Vec::with_capacity(len);
         let mut chunk_4_similarities = Vec::with_capacity(len);
         let mut chunk_16_similarities = Vec::with_capacity(len);
@@ -145,7 +160,9 @@ impl ParquetExporter {
             let right = &binaries[*second];
             binary1_names.push(left.name.as_str());
             binary2_names.push(right.name.as_str());
-            binary_pairs.push(serde_json::to_string(&[&left.path, &right.path])?);
+            pair_buf.clear();
+            let _ = write!(pair_buf, "[{},{}]", json_paths[*first], json_paths[*second]);
+            binary_pairs.append_value(&pair_buf);
             jaccard_indices.push(similarity.overall_similarity);
             chunk_4_similarities.push(similarity.chunk_4_similarity);
             chunk_16_similarities.push(similarity.chunk_16_similarity);
@@ -157,7 +174,7 @@ impl ParquetExporter {
         let columns: Vec<Arc<dyn Array>> = vec![
             Arc::new(StringArray::from(binary1_names)),
             Arc::new(StringArray::from(binary2_names)),
-            Arc::new(StringArray::from(binary_pairs)),
+            Arc::new(binary_pairs.finish()),
             Arc::new(Float64Array::from(jaccard_indices)),
             Arc::new(Float64Array::from(chunk_4_similarities)),
             Arc::new(Float64Array::from(chunk_16_similarities)),
@@ -227,8 +244,9 @@ impl ParquetExporter {
         let mut output = AtomicOutput::new(Path::new(output_path))
             .context("Failed to create temporary output")?;
 
+        let mut buf_writer = BufWriter::new(output.file_mut());
         let mut writer = ArrowWriter::try_new(
-            output.file_mut(),
+            &mut buf_writer,
             schema.clone(),
             Some(self.writer_properties.clone()),
         )
@@ -250,6 +268,8 @@ impl ParquetExporter {
         }
 
         writer.close().context("Failed to close writer")?;
+        buf_writer.flush().context("Failed to flush output")?;
+        drop(buf_writer);
         output.commit().context("Failed to publish report")?;
 
         Ok(())
@@ -351,7 +371,6 @@ mod tests {
             binary2: "sample.bin".into(),
             binary1_path: a.into(),
             binary2_path: b.into(),
-            pair_path: format!("{a} <-> {b}"),
             similarity: similarity.clone(),
         })
         .collect();
@@ -399,7 +418,6 @@ mod tests {
             binary2: "test|name.exe".to_string(),
             binary1_path: "/path/reference".to_string(),
             binary2_path: "/path/test".to_string(),
-            pair_path: "/path/reference <-> /path/test".to_string(),
             similarity,
         }];
         let temp_file = NamedTempFile::new().unwrap();

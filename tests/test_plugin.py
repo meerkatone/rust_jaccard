@@ -151,6 +151,28 @@ class JaccardTaskTests(unittest.TestCase):
         namespace["JaccardTask"](["/nonexistent/jaccard_analyzer"], "saved").run()
         self.assertEqual(self.messages[0][0], "Error")
 
+    def test_non_utf8_output_and_two_token_output_flag_cleanup(self):
+        namespace = self.load()
+        # Non-UTF-8 bytes in stdout must not crash JaccardTask with UnicodeDecodeError.
+        namespace["JaccardTask"](
+            [sys.executable, "-c", r'import sys; sys.stdout.buffer.write(b"ok \xff\xfe\n")'],
+            "saved",
+        ).run()
+        self.assertEqual(self.messages, [("Success", "saved")])
+        self.assertEqual(self.errors, [])
+
+        # _remove_partial_reports supports two-token --output <path> as well as -o / --output=.
+        with tempfile.TemporaryDirectory() as directory:
+            target_dir = Path(directory) / "dir[1]"
+            target_dir.mkdir()
+            report = target_dir / "out.parquet"
+            temp_file = target_dir / ".bn-report-4242-0.tmp"
+            temp_file.write_bytes(b"partial")
+            namespace["_remove_partial_reports"](
+                ["/analyzer", "--output", str(report)], 4242
+            )
+            self.assertFalse(temp_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

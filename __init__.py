@@ -54,7 +54,7 @@ def _remove_partial_reports(command, pid, output_path=None):
     output = output_path
     if not output:
         for index, token in enumerate(command):
-            if token == "-o" and index + 1 < len(command):
+            if token in ("-o", "--output") and index + 1 < len(command):
                 output = command[index + 1]
                 break
             if token.startswith("--output="):
@@ -83,7 +83,12 @@ class JaccardTask(BackgroundTaskThread):
         process = None
         try:
             process = subprocess.Popen(
-                self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                self.command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             while True:
                 try:
@@ -92,10 +97,16 @@ class JaccardTask(BackgroundTaskThread):
                 except subprocess.TimeoutExpired:
                     if not self.cancelled:
                         continue
-                    process.kill()
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
                     process.communicate()
                     _remove_partial_reports(self.command, process.pid, self.output_path)
-                    log_info("Jaccard analysis cancelled; no report was written")
+                    if process.returncode == 0:
+                        log_info("Jaccard analysis finished just before cancellation")
+                    else:
+                        log_info("Jaccard analysis cancelled; no report was written")
                     return
             if process.returncode != 0:
                 message = f"Analysis failed with exit code {process.returncode}"

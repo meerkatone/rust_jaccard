@@ -160,17 +160,17 @@ fn run_jaccard_analysis(reference_path: &str, folder_path: &str, output_path: &s
         output_path,
         std::iter::once(reference).chain(binary_paths.iter().map(|entry| entry.path())),
     )?;
-    let reference_name = reference
+    let reference_canonical = reference
+        .canonicalize()
+        .with_context(|| format!("Failed to resolve reference path: {}", reference.display()))?;
+    let reference_name = reference_canonical
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let current_binary = load_and_analyze_binary(reference, reference_name)
+    let current_binary = load_and_analyze_binary(&reference_canonical, reference_name)
         .context("Failed to load reference binary")?;
-    let reference_path = reference
-        .canonicalize()
-        .context("Failed to resolve reference path")?;
-    let reference_path = reference_path.to_string_lossy().into_owned();
+    let reference_path = current_binary.path.clone();
 
     let analyzer = JaccardAnalyzer::new();
     let exporter = ParquetExporter::new();
@@ -192,7 +192,6 @@ fn run_jaccard_analysis(reference_path: &str, folder_path: &str, output_path: &s
                 binary2: name,
                 binary1_path: reference_path.clone(),
                 binary2_path: features.path.clone(),
-                pair_path: String::new(),
                 similarity,
             })
         })
@@ -210,6 +209,9 @@ fn reject_output_aliases<'a>(
     inputs: impl IntoIterator<Item = &'a Path>,
 ) -> Result<()> {
     if let Ok(output) = std::fs::canonicalize(output_path) {
+        if output.is_dir() {
+            bail!("Output path is a directory: {}", output.display());
+        }
         for input in inputs {
             let resolved = std::fs::canonicalize(input)
                 .with_context(|| format!("Failed to resolve input path: {}", input.display()))?;
@@ -229,7 +231,8 @@ fn load_and_analyze_binary(path: &Path, name: String) -> Result<BinaryFeatures> 
     // same packed-chunk featurization on both sides. Database files are
     // excluded during discovery because their SQLite contents describe Binary
     // Ninja state rather than the program bytes being compared.
-    let bytes = std::fs::read(path).context("Failed to read binary file")?;
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("Failed to read binary file: {}", path.display()))?;
     BinaryFeatures::extract_from_bytes(&bytes, name, path.to_string_lossy().to_string())
 }
 
@@ -601,6 +604,58 @@ mod pairwise_limit_tests {
             err.to_string().contains("does_not_exist.bin"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[test]
+    fn missing_reference_reports_path_when_output_does_not_exist() {
+        let directory = tempfile::tempdir().unwrap();
+        let new_output = directory.path().join("new_report.parquet");
+        let missing_ref = directory.path().join("does_not_exist.bin");
+        let err = super::analyze_folder_jaccard(
+            missing_ref.to_str().unwrap(),
+            directory.path().to_str().unwrap(),
+            new_output.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("does_not_exist.bin"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_directory_as_output_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let err = super::analyze_folder_pairwise_jaccard(
+            directory.path().to_str().unwrap(),
+            directory.path().to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Output path is a directory"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn pairwise_parquet_round_trips_binary_pair_json() {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+
+        let directory = tempfile::tempdir().unwrap();
+        let bin_a = directory.path().join("a.bin");
+        let bin_b = directory.path().join("b.bin");
+        std::fs::write(&bin_a, b"\x7fELF0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::write(&bin_b, b"\x7fELF0123456789abcdef9999999999999999").unwrap();
+        let output = directory.path().join("out.parquet");
+
+        super::analyze_folder_pairwise_jaccard(
+            directory.path().to_str().unwrap(),
+            output.to_str().unwrap(),
+        )
+        .unwrap();
+
+        let reader = SerializedFileReader::new(std::fs::File::open(&output).unwrap()).unwrap();
+        assert_eq!(reader.metadata().file_metadata().num_rows(), 1);
     }
 }
 
